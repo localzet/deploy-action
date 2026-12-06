@@ -5,7 +5,7 @@ branding:
   color: blue
 inputs:
   source-path:
-    description: "Checkout directory relative to GITHUB_WORKSPACE."
+    description: "Committed checkout or subtree relative to GITHUB_WORKSPACE."
     default: "."
   compose-files:
     description: "Newline-separated Compose paths; autodetect if empty."
