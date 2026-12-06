@@ -23,7 +23,7 @@ jobs:
         id: registry
         run: echo "prefix=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
       # Configure read-only registry credentials on the VPS separately.
-      - uses: localzet/deploy-action@main
+      - uses: localzet/deploy-action@v1
         with:
           build-mode: registry
           registry-prefix: ${{ steps.registry.outputs.prefix }}

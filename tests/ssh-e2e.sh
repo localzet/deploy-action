@@ -2,7 +2,9 @@
 # Disposable Linux CI runner only: creates an isolated loopback SSH daemon.
 set -euo pipefail
 action_dir="$(cd "$(dirname "$0")/.." && pwd)"
-work="$(mktemp -d)"
+mode="${1:-}"
+work="${ACTION_SMOKE_WORK:-}"
+if [[ "$mode" != --cleanup-action ]]; then work="$(mktemp -d)"; fi
 test_user=localzet-ci-deploy
 test_password="$(openssl rand -hex 24)"
 port=22222
@@ -10,8 +12,14 @@ cleanup() {
   docker rm -f localzet-ci-registry >/dev/null 2>&1 || true
   if [[ -f "$work/sshd.pid" ]]; then sudo kill "$(cat "$work/sshd.pid")" || true; fi
   sudo userdel -r "$test_user" >/dev/null 2>&1 || true
-  rm -rf "$work"
+  if [[ -n "$work" ]]; then rm -rf -- "$work"; fi
 }
+if [[ "$mode" == --cleanup-action ]]; then
+  ids="$(docker ps -aq --filter label=com.docker.compose.project=localzet-ssh-ci)"
+  if [[ -n "$ids" ]]; then docker rm -f $ids; fi
+  cleanup
+  exit
+fi
 trap cleanup EXIT
 sudo apt-get update -qq
 sudo apt-get install -y -qq openssh-server sshpass
@@ -36,11 +44,19 @@ UsePAM yes
 EOF
 sudo mkdir -p /run/sshd
 sudo /usr/sbin/sshd -f "$work/sshd_config" -E "$work/sshd.log"
-mkdir "$work/repository"
-cd "$work/repository"
+repository="$work/repository"
+if [[ "$mode" == --prepare-action ]]; then
+  repository="$GITHUB_WORKSPACE/.action-smoke-fixture"
+fi
+mkdir "$repository"
+cd "$repository"
 git init -q
 git config user.name CI
 git config user.email ci@example.invalid
+if [[ "$mode" == --prepare-action ]]; then
+  mkdir backend
+  cd backend
+fi
 cat > compose.yml <<'EOF'
 services:
   app:
@@ -80,6 +96,16 @@ export GITHUB_OUTPUT="$work/outputs"
 export DEPLOY_SSH_KEY="$(cat "$work/client_key")"
 unset DEPLOY_PASSWORD
 write_version 1
+if [[ "$mode" == --prepare-action ]]; then
+  {
+    printf 'ACTION_SMOKE_WORK=%s\n' "$work"
+    printf 'DEPLOY_HOST=%s\nDEPLOY_PORT=%s\nDEPLOY_USER=%s\n' "$DEPLOY_HOST" "$DEPLOY_PORT" "$DEPLOY_USER"
+    printf 'DEPLOY_KNOWN_HOSTS=%s\n' "$DEPLOY_KNOWN_HOSTS"
+    printf 'DEPLOY_SSH_KEY<<LOCALZET_TEST_KEY\n%s\nLOCALZET_TEST_KEY\n' "$DEPLOY_SSH_KEY"
+  } >> "$GITHUB_ENV"
+  trap - EXIT
+  exit
+fi
 python3 "$action_dir/scripts/client.py"
 cid() { docker ps -q --filter label=com.docker.compose.project=localzet-ssh-ci --filter label=com.docker.compose.service=app; }
 [[ "$(docker exec "$(cid)" cat /version)" == 1 ]]

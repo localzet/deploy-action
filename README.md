@@ -4,17 +4,17 @@
 
 Universal Docker Compose deployment over SSH. The runner transfers a Git commit snapshot; the server manages releases; images can be built on the server or runner. No framework-specific adapters or mandatory registry.
 
-**Preview:** test in staging before production. The action is not a zero-downtime orchestrator.
+**Stable release:** test your stack in staging before production. The action is not a zero-downtime orchestrator.
 
 ## Usage
 
-Copy [examples/deploy.yml](examples/deploy.yml) to your project's `.github/workflows/deploy.yml`. Pin the action to a reviewed commit SHA for production. The example uses `@main` until a stable release is published.
+Copy [examples/deploy.yml](examples/deploy.yml) to your project's `.github/workflows/deploy.yml`. Pin the action to a reviewed commit SHA for production. The examples use the stable `@v1` major alias.
 
 ```yaml
 - uses: actions/checkout@v4
   with:
     persist-credentials: false
-- uses: localzet/deploy-action@main
+- uses: localzet/deploy-action@v1
   env:
     DEPLOY_HOST: ${{ secrets.SERVER_HOST }}
     DEPLOY_USER: ${{ secrets.SERVER_USER }}
@@ -30,7 +30,7 @@ Set `DEPLOY_KNOWN_HOSTS` to a trusted OpenSSH known_hosts entry verified against
 
 | Input | Default | Purpose |
 |---|---|---|
-| `source-path` | `.` | Checkout directory relative to workspace. |
+| `source-path` | `.` | Committed checkout or subtree relative to workspace. |
 | `compose-files` | automatic / empty | Newline-separated Compose paths; autodetect if empty. |
 | `project-name` | automatic / empty | Stable Compose project name. |
 | `deploy-path` | automatic / empty | Absolute dedicated remote directory. |
@@ -65,6 +65,8 @@ Default directory: `$HOME/.local/share/localzet-deploy/PROJECT`. Each release ha
 
 An existing unmanaged Compose project with the same name is rejected. Migrate it manually after backups; do not change project names casually because this changes default named volumes and networks.
 
+For monorepos, `source-path` selects a committed subtree; Compose paths and build contexts must stay within the transferred source. A project is bound to its deployment root for the SSH account under `$HOME/.local/share/localzet-deploy/.projects`. Use the same SSH account, project name and deployment path for all operations. Moving a managed deployment root requires a planned offline migration of its state and binding.
+
 Deployment prepares images first, then activates Compose with `--wait`. Optional HTTP check requires a 2xx response. If activation fails, the previous release is reactivated. Manual rollback: set `operation: rollback` with the same project and deployment path. Rollback restores application images, not database migrations, shared files or external services. No volume deletion or global prune is performed.
 
 Limitations: no zero-downtime guarantee; no automatic framework migrations; no adoption of an existing unmanaged Compose project. Use only trusted branches and reviewed Compose definitions; Docker access can grant root-equivalent privileges.
@@ -91,7 +93,7 @@ with:
     app php artisan queue:restart
 ```
 
-The backup hook executes in the current running service (skipped on first deployment). The pre-hook uses the new image in a one-off container with no dependency startup, so a migration requiring a database needs an already reachable database. Post-hooks run in new running services after readiness; failure triggers application rollback. Hooks run only for deploy, not recovery or manual rollback. Backups must be implemented by the application and saved to persistent storage. Data mutations cannot be undone by image rollback.
+The backup hook executes in the current running service (skipped on first deployment). The pre-hook uses the new image in a one-off container with no dependency startup, so a migration requiring a database needs an already reachable database. Post-hooks run in new running services after readiness; command failure or lost readiness triggers application rollback. Running service counts and health are checked again after the hooks. Hooks run only for deploy, not recovery or manual rollback. Backups must be implemented by the application and saved to persistent storage. Data mutations cannot be undone by image rollback.
 
 ## SSH jump hosts
 

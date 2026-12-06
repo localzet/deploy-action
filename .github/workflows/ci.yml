@@ -21,3 +21,25 @@ jobs:
 
       - name: SSH transport smoke test
         run: bash tests/ssh-e2e.sh
+      - name: Prepare disposable SSH fixture for composite action
+        run: bash tests/ssh-e2e.sh --prepare-action
+      - name: Invoke composite action
+        id: composite
+        uses: ./
+        with:
+          source-path: .action-smoke-fixture/backend
+          project-name: localzet-ssh-ci
+          wait-timeout: '30'
+      - name: Verify composite action outputs and deployment
+        env:
+          RELEASE: ${{ steps.composite.outputs.release }}
+          PROJECT: ${{ steps.composite.outputs.project }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE" =~ ^[a-f0-9]{32}$ ]]
+          [[ "$PROJECT" == localzet-ssh-ci ]]
+          cid="$(docker ps -q --filter label=com.docker.compose.project=localzet-ssh-ci --filter label=com.docker.compose.service=app)"
+          [[ "$(docker exec "$cid" cat /version)" == 1 ]]
+      - name: Clean up composite smoke fixture
+        if: ${{ always() && env.ACTION_SMOKE_WORK != '' }}
+        run: bash tests/ssh-e2e.sh --cleanup-action

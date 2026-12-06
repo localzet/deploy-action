@@ -24,7 +24,7 @@ jobs:
         with:
           persist-credentials: false
       # Pin to a reviewed full commit SHA before production use.
-      - uses: localzet/deploy-action@main
+      - uses: localzet/deploy-action@v1
         with:
           operation: ${{ inputs.operation || 'deploy' }}
         env:

@@ -244,6 +244,32 @@ class Manager:
                 raise RuntimeError('HTTP readiness check failed')
             time.sleep(min(2, max(0, deadline-time.monotonic())))
 
+    def running_services(self, meta):
+        """Return Compose container records, accepting array and JSON-lines output."""
+        raw = self.call(meta, 'ps', '--all', '--format', 'json', capture=True).strip()
+        if not raw:
+            return []
+        try:
+            records = json.loads(raw)
+        except json.JSONDecodeError:
+            records = [json.loads(line) for line in raw.splitlines() if line.strip()]
+        return records if isinstance(records, list) else [records]
+
+    def verify_after_hooks(self, meta, expected):
+        deadline = time.monotonic() + meta['wait']
+        while True:
+            ready = {}
+            for item in self.running_services(meta):
+                if item.get('State') == 'running' and item.get('Health', '') in ('', 'healthy'):
+                    service = item['Service']
+                    ready[service] = ready.get(service, 0) + 1
+            if all(ready.get(name, 0) >= count for name, count in expected.items()):
+                self.health(meta)
+                return
+            if time.monotonic() >= deadline:
+                raise RuntimeError('Compose readiness lost after post-deploy hooks')
+            time.sleep(min(2, max(0, deadline-time.monotonic())))
+
     def activate(self, rid):
         meta = self.meta(rid)
         for tag in meta['tags']:
@@ -291,7 +317,15 @@ class Manager:
         atomic_json(self.pending_path, {'candidate': candidate, 'previous': previous})
         try:
             self.activate(candidate)
-            self.hooks(self.meta(candidate), post)
+            if post:
+                meta = self.meta(candidate)
+                expected = {}
+                for item in self.running_services(meta):
+                    if item.get('State') == 'running':
+                        service = item['Service']
+                        expected[service] = expected.get(service, 0) + 1
+                self.hooks(meta, post)
+                self.verify_after_hooks(meta, expected)
             self.state = {'project': self.project, 'current': candidate, 'history': order}
             atomic_json(self.state_path, self.state)
         except BaseException:
@@ -301,12 +335,26 @@ class Manager:
         self.pending_path.unlink()
 
     def execute(self):
-        with (self.root/'deploy.lock').open('a') as lock:
+        # Coordinate the same Compose project across deployment roots for this SSH account.
+        locks = Path.home()/'.local/share/localzet-deploy/.projects'
+        locks.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with (locks/(self.project+'.lock')).open('a') as project_lock, (self.root/'deploy.lock').open('a') as lock:
+            fcntl.flock(project_lock, fcntl.LOCK_EX)
             fcntl.flock(lock, fcntl.LOCK_EX)
+            binding = locks/(self.project+'.json')
+            owner = read_json(binding)
+            if owner is not None and owner.get('root') != str(self.root):
+                raise ValueError('Compose project is already bound to another deploy-path')
             self.state = read_json(self.state_path, {'project': self.project, 'current': None, 'history': []})
             if self.state['project'] != self.project:
                 raise ValueError('deploy-path already belongs to another Compose project')
             run(['docker', 'compose', 'version'])
+            if owner is None:
+                if not self.state['current']:
+                    existing = run(['docker', 'ps', '-aq', '--filter', f'label=com.docker.compose.project={self.project}'], capture=True)
+                    if existing.strip():
+                        raise ValueError('Existing unmanaged Compose project; choose a new name or migrate manually')
+                atomic_json(binding, {'root': str(self.root)})
             self.recover()
             history = self.state['history']
             if self.cfg['operation'] == 'rollback':

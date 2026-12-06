@@ -140,7 +140,9 @@ def archive_source(workspace, commit, destination):
     """Archive committed files and recursively checked-out, pinned Git submodules."""
     workspace = Path(workspace).resolve()
     with tarfile.open(destination, 'w:gz', format=tarfile.PAX_FORMAT) as output:
-        def visit(repo, oid, prefix=''):
+        def visit(repo, oid, prefix='', scope=''):
+            # Archive only the selected committed subtree, preserving Git attributes.
+            scope_prefix = scope + '/' if scope else ''
             def git(*args):
                 return subprocess.check_output(['git', '-C', str(repo), *args])
             if Path(os.fsdecode(git('rev-parse', '--show-toplevel').rstrip(b'\n'))).resolve() != repo:
@@ -148,15 +150,31 @@ def archive_source(workspace, commit, destination):
             if git('rev-parse', 'HEAD').decode().strip() != oid:
                 raise ValueError(f'Checkout does not match pinned commit: {prefix or "."}')
             with tempfile.TemporaryFile() as archive:
-                subprocess.run(['git', '-C', str(repo), 'archive', '--format=tar',
-                                '--prefix='+prefix, oid], stdout=archive, check=True)
+                args = ['git', '-C', str(repo), 'archive', '--format=tar',
+                        '--prefix='+prefix, oid]
+                if scope:
+                    args += ['--', scope]
+                subprocess.run(args, stdout=archive, check=True)
                 archive.seek(0)
                 with tarfile.open(fileobj=archive, mode='r:') as source:
                     included = set()
                     for member in source:
                         included.add(member.name.rstrip('/'))
+                        if scope:
+                            original = member.name[len(prefix):]
+                            if not original.startswith(scope_prefix):
+                                continue
+                            member.name = prefix + original[len(scope_prefix):]
+                            member.pax_headers.pop('path', None)
+                            if not member.name.rstrip('/'):
+                                continue
+                            if member.islnk():
+                                if not member.linkname.startswith(prefix + scope_prefix):
+                                    raise ValueError('Hard link escapes source-path')
+                                member.linkname = prefix + member.linkname[len(prefix + scope_prefix):]
+                                member.pax_headers.pop('linkpath', None)
                         if member.isfile():
-                            archived_file(output, source, member, repo, prefix)
+                            archived_file(output, source, member, repo/scope, prefix)
                         else:
                             output.addfile(member)
             for entry in git('ls-tree', '-r', '-z', oid).split(b'\0'):
@@ -164,14 +182,19 @@ def archive_source(workspace, commit, destination):
                     continue
                 metadata, path = entry.split(b'\t', 1)
                 name = os.fsdecode(path)
+                if scope and not name.startswith(scope_prefix):
+                    continue
                 full = prefix + name
                 if full not in included:
                     continue  # export-ignore
                 child = (repo/name).resolve()
                 if not child.is_relative_to(repo) or not child.is_dir() or not (child/'.git').exists():
                     raise ValueError(f'Initialize submodule before deploy: {full}')
-                visit(child, metadata.split()[2].decode(), full+'/')
-        visit(workspace, commit)
+                visit(child, metadata.split()[2].decode(), prefix+name[len(scope_prefix):]+'/')
+        root = Path(os.fsdecode(subprocess.check_output(
+            ['git', '-C', str(workspace), 'rev-parse', '--show-toplevel']).rstrip(b'\n'))).resolve()
+        scope = workspace.relative_to(root).as_posix() if workspace != root else ''
+        visit(root, commit, scope=scope)
 
 
 def main():
