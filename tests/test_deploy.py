@@ -221,6 +221,12 @@ class DeployTests(unittest.TestCase):
         (repo/'outside.txt').write_text('outside')
         (app/'compose.yml').write_text('services: {}')
         (app/'tracked.txt').write_text('committed')
+        module = app/'module'; module.mkdir()
+        def child(*args):
+            return subprocess.check_output(['git', '-C', str(module), *args], stderr=subprocess.DEVNULL).decode().strip()
+        child('init'); child('config','user.name','Test'); child('config','user.email','test@example.invalid')
+        (module/'nested.txt').write_text('pinned')
+        child('add','.'); child('commit','-m','module')
         def git(*args):
             return subprocess.check_output(['git', '-C', str(repo), *args], stderr=subprocess.DEVNULL).decode().strip()
         git('init'); git('config','user.name','Test'); git('config','user.email','test@example.invalid')
@@ -230,8 +236,9 @@ class DeployTests(unittest.TestCase):
         out = self.base/'nested.tar.gz'
         client.archive_source(app, git('rev-parse','HEAD'), out)
         with tarfile.open(out) as archive:
-            self.assertEqual(set(archive.getnames()), {'compose.yml','tracked.txt'})
+            self.assertEqual(set(archive.getnames()), {'compose.yml','tracked.txt','module','module/nested.txt'})
             self.assertEqual(archive.extractfile('tracked.txt').read(), b'committed')
+            self.assertEqual(archive.extractfile('module/nested.txt').read(), b'pinned')
 
     def test_project_cannot_switch_deploy_root(self):
         self.deploy(1)
