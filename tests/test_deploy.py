@@ -22,6 +22,9 @@ class DeployTests(unittest.TestCase):
         self.base = Path(self.tmp.name)
         self.incoming = self.base/'incoming'; self.incoming.mkdir()
         self.root = self.base/'deployment'
+        home = self.base/'home'; home.mkdir()
+        home_patch = patch.object(remote.Path, 'home', return_value=home)
+        home_patch.start(); self.addCleanup(home_patch.stop)
         self.calls = []
         self.images = {'postgres:16'}
         self.fail = None
@@ -40,6 +43,8 @@ class DeployTests(unittest.TestCase):
         if args[:3] == ['docker','image','rm']:
             self.images.discard(args[-1]); return
         if 'config' in args: return json.dumps(self.model)
+        if 'ps' in args and '--format' in args:
+            return json.dumps([{'Service':'app','State':'running','Health':'healthy'}])
         if 'build' in args:
             files = [args[i+1] for i,x in enumerate(args[:-1]) if x=='-f']
             self.images.update(s['image'] for s in json.loads(Path(files[-1]).read_text())['services'].values())
@@ -209,6 +214,48 @@ class DeployTests(unittest.TestCase):
         path.write_bytes(b'wrong object')
         with self.assertRaisesRegex(ValueError, 'does not match'):
             client.archive_source(repo, commit, output)
+
+    def test_archive_nested_source_path(self):
+        repo = self.base/'monorepo'; repo.mkdir()
+        app = repo/'backend'; app.mkdir()
+        (repo/'outside.txt').write_text('outside')
+        (app/'compose.yml').write_text('services: {}')
+        (app/'tracked.txt').write_text('committed')
+        def git(*args):
+            return subprocess.check_output(['git', '-C', str(repo), *args], stderr=subprocess.DEVNULL).decode().strip()
+        git('init'); git('config','user.name','Test'); git('config','user.email','test@example.invalid')
+        git('add','.'); git('commit','-m','fixture')
+        (app/'tracked.txt').write_text('dirty')
+        (app/'untracked.txt').write_text('untracked')
+        out = self.base/'nested.tar.gz'
+        client.archive_source(app, git('rev-parse','HEAD'), out)
+        with tarfile.open(out) as archive:
+            self.assertEqual(set(archive.getnames()), {'compose.yml','tracked.txt'})
+            self.assertEqual(archive.extractfile('tracked.txt').read(), b'committed')
+
+    def test_project_cannot_switch_deploy_root(self):
+        self.deploy(1)
+        cfg = self.cfg(2); cfg['root'] = str(self.base/'other')
+        with self.assertRaisesRegex(ValueError, 'bound to another deploy-path'):
+            remote.Manager(cfg,self.incoming).execute()
+
+    def test_post_hook_readiness_failure_rolls_back(self):
+        first = self.deploy(1)['current']
+        cfg = self.cfg(2); cfg.update(post=['app break-readiness'], wait=1)
+        self.bundle()
+        broken = False
+        original = self.docker
+        def fake(args, **kw):
+            nonlocal broken
+            if 'break-readiness' in args:
+                broken = True
+            if broken and 'ps' in args and '--format' in args:
+                return json.dumps([{'Service':'app','State':'exited','Health':''}])
+            return original(args, **kw)
+        with patch.object(remote, 'run', side_effect=fake):
+            with self.assertRaisesRegex(RuntimeError,'readiness lost'):
+                remote.Manager(cfg,self.incoming).execute()
+        self.assertEqual(json.loads((self.root/'state.json').read_text())['current'], first)
 
     def test_notification_is_optional_and_does_not_include_token(self):
         self.assertIsNone(notify.payload({}))
