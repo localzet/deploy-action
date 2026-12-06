@@ -165,12 +165,14 @@ def archive_source(workspace, commit, destination):
                             if not original.startswith(scope_prefix):
                                 continue
                             member.name = prefix + original[len(scope_prefix):]
+                            member.pax_headers.pop('path', None)
                             if not member.name.rstrip('/'):
                                 continue
                             if member.islnk():
                                 if not member.linkname.startswith(prefix + scope_prefix):
                                     raise ValueError('Hard link escapes source-path')
                                 member.linkname = prefix + member.linkname[len(prefix + scope_prefix):]
+                                member.pax_headers.pop('linkpath', None)
                         if member.isfile():
                             archived_file(output, source, member, repo/scope, prefix)
                         else:
